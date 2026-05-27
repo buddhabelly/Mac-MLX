@@ -212,9 +212,32 @@ the files, set the report-length cap.
 - `swift test` clean for both `MacMLXCore` and `macmlx-cli`.
 - `swift build -Xswiftc -strict-concurrency=complete` clean.
 - `xcodebuild ... -scheme macMLX build` clean.
+- `swiftformat .` clean (no changes pending).
+- `swiftlint lint` clean (per upstream `CONTRIBUTING.md`).
 - No unresolved TODOs in touched files.
 - Either the user has approved the merge, or the work is parked on
   its branch waiting for approval (HANDOFF emitted).
+
+### Upstream push discipline (per `CONTRIBUTING.md`)
+
+The fork (`buddhabelly/Mac-MLX`) is where work is staged. Upstream
+(`magicnight/Mac-MLX`) has its own contribution gates:
+
+- **Bug fixes** → open a PR directly against upstream.
+- **New features** → open a **GitHub Discussion** on upstream
+  **first**, get alignment, then PR. Do not surprise upstream with
+  a 10-PR drop.
+- **`paths-ignore` already covers** `docs/**`, `**/*.md`, `LICENSE`,
+  `CITATION.*`, so docs-only commits never burn macOS-runner CI
+  minutes on push.
+- For code commits that are docs-only locally but touch a path
+  outside the ignore set, prepend `[skip ci]` to the commit
+  message subject to skip CI explicitly.
+- **Push in batches** — commit per logical unit locally, push at
+  natural stopping points. `concurrency.cancel-in-progress` is on,
+  so the latest push wins; older runs on the same ref auto-cancel.
+- **Use `workflow_dispatch`** (Actions → CI → Run workflow) for
+  on-demand verification without a push.
 
 ---
 
@@ -232,10 +255,17 @@ xcodebuild -project macMLX/macMLX.xcodeproj \
   -scheme macMLX -configuration Debug \
   -destination 'platform=macOS' build
 
+# Format + lint (required before push per CONTRIBUTING.md)
+swiftformat .
+swiftlint lint
+
 # Release pipeline (DMG smoke)
 GITHUB_REF_NAME=v<X.Y.Z> ./scripts/build.sh
 ./scripts/package-dmg.sh
 ```
+
+`swiftformat` + `swiftlint` are declared in `Brewfile`; install via
+`brew bundle` if missing.
 
 ---
 
