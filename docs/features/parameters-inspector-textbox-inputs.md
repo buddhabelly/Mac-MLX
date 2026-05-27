@@ -1,101 +1,93 @@
-# FEATURE: Parameters Inspector — direct numeric entry for sampling sliders
+# SPEC: Parameters Inspector slider rows must include a textbox
 
-**Status:** draft (not yet a GH issue)
-**Touches:** `macMLX/macMLX/Views/Chat/ParametersInspector.swift`
-**Cross-refs:** issue #15 (parameters MVP), spec `.claude/features/parameters.md`
-**Precedent:** Max Tokens row already implements the pattern we want
-(`ParametersInspector.swift:45-81`).
+**Status:** cross-cutting spec (not a single deliverable)
+**Applies whenever:** anyone adds a continuous-value control to the
+Parameters Inspector — or any other settings UI in the app.
+**Cited by:** [sampler-surface-inspector-ui.md](./sampler-surface-inspector-ui.md)
+and any future UI ticket exposing a numeric tuning knob.
 
 ---
 
-## Problem
+## The rule
 
-The Sampling section of the Parameters Inspector exposes Temperature
-and Top-P as **sliders only**, with a read-only formatted-number label
-next to the track. The slider step is `0.05`, so:
+Every continuous-value control in the Parameters Inspector — and
+anywhere else in the app where a user might want to set an exact
+numeric value — must pair a slider with an editable textbox bound
+to the same value. Read-only formatted-number labels next to a
+slider are not acceptable.
 
-- Range `0…2` × step `0.05` → 41 discrete temperature stops.
-- Hitting an exact target like `0.7` requires sub-pixel mouse control.
-- Hitting an off-step target like `0.73` is **impossible**.
+## Why
+
+Slider precision is bounded by track width × step size. The
+Sampling section's current `Temperature` row has range `0…2` and
+step `0.05` → **41 discrete stops**. Hitting `0.7` exactly requires
+sub-pixel mouse control; hitting `0.73` is **impossible**.
 
 Power users with specific decoding configurations (research repros,
-benchmark comparisons, model authors' recommended defaults) can't
-type the value they want. The Max Tokens row already solved this for
-integer parameters: it pairs a `TextField` (direct typing, clamped on
-commit) with a `Stepper` (±128 nudge affordance) — no slider. Apply
-the same approach to the continuous-value rows.
+benchmark comparisons, model authors' recommended defaults) need to
+type the value they want. Off-step values must be reachable.
 
-## Proposed solution
+## The pattern
 
-Refactor `parameterRow(_:help:value:binding:range:step:format:)` (the
-slider helper at `ParametersInspector.swift:169`) to produce a row with
-three coordinated controls:
+`ParametersInspector.swift:45-81` (the Max Tokens row) already
+implements this for integers. The continuous-value version:
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│ Temperature   [────●────────────]  [ 0.70 ]              │
-└──────────────────────────────────────────────────────────────────┘
-                  slider             editable TextField
-                  (fine drag)        (exact typing, clamped on commit)
+┌──────────────────────────────────────────────────────────┐
+│ Temperature   [───●──────────────]   [ 0.70 ]            │
+└──────────────────────────────────────────────────────────┘
+                  slider                editable TextField
+                  (coarse drag)         (exact typing,
+                                         clamped on commit)
 ```
 
-- **`Slider`** — kept for quick coarse adjustments and visual range
-  feedback. Same `range` + `step` as today.
-- **`TextField`** — formatted numeric input (`%.2f` or whichever
-  `format` the row uses). Two-way bound to the same `Binding<Double>`.
-  Commits on `.onSubmit` and on focus loss; clamps to `range` and
-  rounds-to-nearest-step on commit so the slider thumb still has a
-  valid stop. Width ~60–70pt monospaced, right-aligned.
+- **`Slider`** for visual range feedback and quick coarse drags.
+  Same `range` + `step` as today.
+- **`TextField`** as the live value display **and** the precision
+  entry path. Two-way bound to the same `Binding<Double>`. On
+  `.onSubmit` and on focus loss: clamp to `range`. Width ~60–70pt
+  monospaced, right-aligned, formatted per the row's `format`
+  string (`%.2f`, `%.3f`, etc.).
 
-Keep the existing `format`-string label for any caller that needs a
-non-editable display, but in practice the TextField *is* the label —
-no separate read-only `Text` row.
+Whether typed off-step values **round to nearest step on commit**
+(slider thumb has a valid stop) or **stay as typed** (slider
+visually clamps to nearest step but the model value is honoured)
+is the implementer's call — pick one, comment why.
 
-## Scope
+Wire the TextField's setter through the same persist closure that
+the slider uses (`params.persist()` after each set) so changes
+flush to disk on every commit.
 
-In scope:
+## Refactor surface
 
-- [ ] `parameterRow` helper rewritten to include TextField.
-- [ ] Temperature row (range `0…2`, step `0.05`).
-- [ ] Top-P row (range `0.05…1`, step `0.05`).
-- [ ] Unit test: TextField commit with out-of-range value clamps and
-  persists; in-range value rounds to nearest step.
-- [ ] Snapshot or screenshot verification (the user can take it; SwiftUI
-  snapshot tests aren't wired up in this repo today).
+`parameterRow(_:help:value:binding:range:step:format:)` at
+`ParametersInspector.swift:169` is the helper to change. Today it
+produces `[label][Slider][read-only Text]`. Replace the read-only
+`Text` with the `TextField`.
 
-Out of scope (file separately if you want them):
+For SwiftUI specifics: `TextField(value:format:)` with a
+`FloatingPointFormatStyle` handles `Double` binding natively — no
+manual string parsing.
 
-- Adding Top-K to `GenerationParameters` + Inspector (not in the
-  current model at all — a behaviour change, not a UI fix).
-- Repetition penalty exposure.
-- Per-model defaults override UI.
-- Sliders elsewhere in the app — there are none today
-  (confirmed by `grep -rn 'Slider(' macMLX/macMLX/Views/`).
+## Acceptance for any ticket invoking this spec
 
-## Acceptance
+1. Every new continuous-value row uses the helper (or a similarly-
+   shaped row); no naked `Slider` + `Text` pair sneaks in.
+2. Typing the exact target value (e.g. `0.73`) and pressing return:
+   value sticks (or rounds to nearest step — implementer's choice,
+   documented in code).
+3. Out-of-range typed values are clamped to `range` on commit.
+4. Sliding the slider live-updates the textbox (every drag tick,
+   not just on release).
+5. The persisted JSON at `~/.mac-mlx/model-params/<model-id>.json`
+   reflects the textbox-committed value, not just the slider value.
 
-1. Typing `0.73` into the Temperature box and pressing return: value
-   sticks at `0.73` (or rounds to the nearest valid step — implementer's
-   choice, document in code), slider thumb moves accordingly, persists
-   to `~/.mac-mlx/model-params/<model-id>.json` on commit.
-2. Typing `5.0` into the Temperature box (out of range): clamped to
-   `2.0`, slider thumb at maximum.
-3. Sliding the slider as today still works and updates the TextField
-   live (every drag tick, not just on release).
-4. `swift build -Xswiftc -strict-concurrency=complete` clean.
-5. `swift test --filter Parameters` clean (no regressions in
-   `ModelParametersStoreTests`).
+## Not in scope
 
-## Notes for the implementer
-
-- The Max Tokens precedent uses an `Int` binding; this one needs a
-  `Double` binding. SwiftUI's `TextField(value:format:)` initializer
-  with `FloatingPointFormatStyle` handles that natively — no manual
-  string parsing.
-- Rounding to the nearest step on commit avoids the case where the
-  slider can't visually represent the typed value. Skipping that
-  rounding (letting Temperature sit at `0.73` while the slider snaps
-  to `0.75`) is also defensible — pick one and comment why.
-- Don't bind directly to `params.parameters.temperature` from the
-  TextField — go through the same `set:` closure that calls
-  `params.persist()` so changes flush to disk on every commit.
+- Snapshot tests for the visual change — SwiftUI snapshot tests
+  aren't wired up in this repo today. Verification is by
+  build-and-launch.
+- Replacing Steppers with sliders, or vice versa, where the current
+  control fits the value's nature (e.g. Max Tokens stays Stepper-
+  led; no slider). This spec applies to controls that are *already*
+  sliders or *being added* as sliders.
