@@ -387,8 +387,11 @@ struct HummingbirdServerTests {
             _ = try? await URLSession.shared.data(for: firstRequest)
         }
 
-        // Give the first request a moment to acquire the lock.
-        try await Task.sleep(for: .milliseconds(100))
+        // Give the first request a moment to acquire the lock. 250ms
+        // (rather than a tighter value) keeps the ordering reliable
+        // on a contended CI runner. The watchdog is set to 1.5s
+        // below so the first request comfortably outlasts this lead.
+        try await Task.sleep(for: .milliseconds(250))
 
         // Second request — should hit the acquire-timeout and 503.
         let start = ContinuousClock.now

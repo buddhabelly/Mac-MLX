@@ -329,14 +329,6 @@ public actor HummingbirdServer {
         }
     }
 
-    /// Snapshot of the current watchdog timeout — exposed so handler
-    /// helpers (which run on the actor) can pass it to
-    /// `streamWithWatchdog` without re-reading actor state inside the
-    /// `ResponseBody { writer in … }` closure.
-    fileprivate var currentStreamWatchdogTimeout: Duration {
-        streamWatchdogTimeout
-    }
-
     /// Build a short opaque request ID for log correlation. Format:
     /// first 8 hex chars of a `UUID`. Stable across acquire / release
     /// pairs within a single handler call. Cheap to generate (~one
