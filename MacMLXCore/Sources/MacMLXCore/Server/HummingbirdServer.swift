@@ -235,29 +235,146 @@ public actor HummingbirdServer {
     /// FIFO semaphore across response-body iteration, so at most one
     /// generation streams at a time.
     private var generationLocked: Bool = false
-    private var generationWaiters: [CheckedContinuation<Void, Never>] = []
+    private var generationWaiters: [LockWaiter] = []
+
+    /// Per-chunk no-progress timeout for `for try await chunk in stream`
+    /// iteration. B-029: an unfinishing MLX stream is the amplifier that
+    /// turns a single slow generation into a server-wide hang because
+    /// the FIFO lock's release runs in a `defer { Task { … } }` that
+    /// only fires on handler exit. The watchdog throws
+    /// `EngineError.stalled` after this many seconds without a chunk so
+    /// the defer fires and the queue unblocks. Default 30 s — long
+    /// enough not to fire on legitimate cold-prefill on big models;
+    /// short enough that a real stall fails fast. Override via
+    /// `setStreamWatchdogTimeout` (test-only, see below).
+    private var streamWatchdogTimeout: Duration = .seconds(30)
+
+    /// Maximum time `acquireGenerationLock` will wait for the lock
+    /// before throwing `EngineError.acquireTimeout`. Returned to the
+    /// client as 503 Service Unavailable so queued requests don't pile
+    /// up behind a stuck holder. 60 s by default.
+    private var acquireLockTimeout: Duration = .seconds(60)
+
+    /// Test-only: override the stream watchdog interval. Production
+    /// keeps the 30 s default; tests use a much shorter window so the
+    /// stalled-stream path is exercised quickly.
+    @_spi(Tests)
+    public func setStreamWatchdogTimeout(_ timeout: Duration) {
+        streamWatchdogTimeout = timeout
+    }
+
+    /// Test-only: override the generation-lock acquire timeout.
+    @_spi(Tests)
+    public func setAcquireLockTimeout(_ timeout: Duration) {
+        acquireLockTimeout = timeout
+    }
 
     /// Await the generation lock. Callers MUST pair this with
-    /// `releaseGenerationLock()` once their response-body iteration
-    /// finishes (success or error).
-    func acquireGenerationLock() async {
+    /// `releaseGenerationLock(requestID:)` once their response-body
+    /// iteration finishes (success or error).
+    ///
+    /// Throws `EngineError.acquireTimeout` if no slot becomes available
+    /// within `acquireLockTimeout`. The caller should map that to a
+    /// 503 Service Unavailable response.
+    ///
+    /// - Parameter requestID: Short opaque identifier for log
+    ///   correlation. Generate once per handler entry and pass through
+    ///   to the matching release. See B-029 — without this, hang
+    ///   reports cannot distinguish "frozen server" from "queued behind
+    ///   a slow generation" without source access.
+    func acquireGenerationLock(requestID: String) async throws {
+        await LogManager.shared.info(
+            "lock.acquire.wait [\(requestID)] queue_depth=\(generationWaiters.count) held=\(generationLocked)",
+            category: .http
+        )
         if !generationLocked {
             generationLocked = true
+            await LogManager.shared.info(
+                "lock.acquired [\(requestID)] (no wait)",
+                category: .http
+            )
             return
         }
-        await withCheckedContinuation { cont in
-            generationWaiters.append(cont)
+        // Park on the FIFO waiter list with a bounded wait. The
+        // `LockWaiter` actor exposes a one-shot wake-up vs. timeout
+        // race so we never double-resume its continuation.
+        let waiter = LockWaiter()
+        generationWaiters.append(waiter)
+
+        let timeout = acquireLockTimeout
+        // Schedule a timeout-throw race. Whichever side wins
+        // `waiter.claim(...)` first decides the outcome; the other
+        // side observes `false` and bails out.
+        let timeoutTask = Task { [waiter] in
+            try? await Task.sleep(for: timeout)
+            await waiter.timeOut(after: timeout)
         }
-        // FIFO wake-up already sets us as the new owner.
+
+        do {
+            try await waiter.wait()
+            timeoutTask.cancel()
+            await LogManager.shared.info(
+                "lock.acquired [\(requestID)] after wait",
+                category: .http
+            )
+        } catch {
+            // Remove the stale waiter from the FIFO so a later
+            // release doesn't try to wake it.
+            generationWaiters.removeAll { $0 === waiter }
+            await LogManager.shared.warning(
+                "lock.acquire.timeout [\(requestID)] after \(timeout.seconds)s",
+                category: .http
+            )
+            throw error
+        }
+    }
+
+    /// Build a short opaque request ID for log correlation. Format:
+    /// first 8 hex chars of a `UUID`. Stable across acquire / release
+    /// pairs within a single handler call. Cheap to generate (~one
+    /// UUID per request).
+    fileprivate nonisolated func makeRequestID() -> String {
+        String(UUID().uuidString.prefix(8))
+    }
+
+    /// Map an acquire-lock error to an HTTP response. The only
+    /// expected error today is `EngineError.acquireTimeout` which
+    /// surfaces as 503 Service Unavailable per the peer review
+    /// (clients with standard retry behaviour will back off).
+    fileprivate func acquireLockErrorResponse(_ error: Error) -> Response {
+        if case EngineError.acquireTimeout(let seconds) = error {
+            return errorResponse(
+                status: .serviceUnavailable,
+                message: "Server is busy — could not acquire generation lock within \(seconds)s. Retry shortly.",
+                code: "server_busy"
+            )
+        }
+        return errorResponse(
+            status: .internalServerError,
+            message: error.localizedDescription,
+            code: "lock_error"
+        )
     }
 
     /// Release the generation lock and hand off to the next waiter
     /// (if any).
-    func releaseGenerationLock() {
-        if !generationWaiters.isEmpty {
+    ///
+    /// - Parameter requestID: The same opaque identifier passed to
+    ///   `acquireGenerationLock` — logged so an operator can correlate
+    ///   acquire/release pairs against a hung request.
+    func releaseGenerationLock(requestID: String) async {
+        await LogManager.shared.info(
+            "lock.release [\(requestID)] queue_depth=\(generationWaiters.count)",
+            category: .http
+        )
+        // Walk the FIFO until we find a live waiter (one that hasn't
+        // already taken the timeout / cancel path). Dead waiters are
+        // dropped silently. If none remain, mark the lock unheld.
+        while !generationWaiters.isEmpty {
             let next = generationWaiters.removeFirst()
-            next.resume()
-            return
+            if await next.tryWake() {
+                return
+            }
         }
         generationLocked = false
     }
@@ -861,13 +978,27 @@ public actor HummingbirdServer {
     /// Non-streaming Ollama /api/chat response. Shape:
     /// `{"model":"…","created_at":"…","message":{"role":"assistant","content":"…"},"done":true}`.
     private func nonStreamingOllamaChatResponse(model: String, genRequest: GenerateRequest) async throws -> Response {
-        await acquireGenerationLock()
-        defer { Task { [weak self] in await self?.releaseGenerationLock() } }
+        let requestID = makeRequestID()
+        do {
+            try await acquireGenerationLock(requestID: requestID)
+        } catch {
+            return acquireLockErrorResponse(error)
+        }
+        defer { Task { [weak self] in await self?.releaseGenerationLock(requestID: requestID) } }
 
         let stream = await engine.generate(genRequest)
+        let watched = streamWithWatchdog(stream, timeout: streamWatchdogTimeout)
         var fullText = ""
-        for try await chunk in stream {
-            fullText += chunk.text
+        do {
+            for try await chunk in watched {
+                fullText += chunk.text
+            }
+        } catch {
+            return errorResponse(
+                status: .internalServerError,
+                message: error.localizedDescription,
+                code: "engine_error"
+            )
         }
         return try jsonResponseAny([
             "model": model,
@@ -887,17 +1018,23 @@ public actor HummingbirdServer {
     /// so covers Zed, Immersive Translate, Ollama CLI, and most other
     /// Ollama-speaking tools.
     private func streamingOllamaChatResponse(model: String, genRequest: GenerateRequest) async throws -> Response {
-        await acquireGenerationLock()
+        let requestID = makeRequestID()
+        do {
+            try await acquireGenerationLock(requestID: requestID)
+        } catch {
+            return acquireLockErrorResponse(error)
+        }
 
         let stream = await engine.generate(genRequest)
+        let watched = streamWithWatchdog(stream, timeout: streamWatchdogTimeout)
         let startedAt = Date()
         let server = self
 
         let responseBody = ResponseBody { writer in
-            defer { Task { await server.releaseGenerationLock() } }
+            defer { Task { await server.releaseGenerationLock(requestID: requestID) } }
             var chunkCount = 0
             do {
-                for try await chunk in stream {
+                for try await chunk in watched {
                     chunkCount += 1
                     let payload: [String: Any] = [
                         "model": model,
@@ -1001,13 +1138,27 @@ public actor HummingbirdServer {
             return try await streamingOllamaGenerateResponse(model: req.model, genRequest: genRequest)
         }
 
-        await acquireGenerationLock()
-        defer { Task { [weak self] in await self?.releaseGenerationLock() } }
+        let requestID = makeRequestID()
+        do {
+            try await acquireGenerationLock(requestID: requestID)
+        } catch {
+            return acquireLockErrorResponse(error)
+        }
+        defer { Task { [weak self] in await self?.releaseGenerationLock(requestID: requestID) } }
 
         let stream = await engine.generate(genRequest)
+        let watched = streamWithWatchdog(stream, timeout: streamWatchdogTimeout)
         var fullText = ""
-        for try await chunk in stream {
-            fullText += chunk.text
+        do {
+            for try await chunk in watched {
+                fullText += chunk.text
+            }
+        } catch {
+            return errorResponse(
+                status: .internalServerError,
+                message: error.localizedDescription,
+                code: "engine_error"
+            )
         }
         return try jsonResponseAny([
             "model": req.model,
@@ -1020,17 +1171,23 @@ public actor HummingbirdServer {
     /// Streaming Ollama /api/generate — NDJSON, each line
     /// `{"model":...,"response":"partial","done":false}`.
     private func streamingOllamaGenerateResponse(model: String, genRequest: GenerateRequest) async throws -> Response {
-        await acquireGenerationLock()
+        let requestID = makeRequestID()
+        do {
+            try await acquireGenerationLock(requestID: requestID)
+        } catch {
+            return acquireLockErrorResponse(error)
+        }
 
         let stream = await engine.generate(genRequest)
+        let watched = streamWithWatchdog(stream, timeout: streamWatchdogTimeout)
         let startedAt = Date()
         let server = self
 
         let responseBody = ResponseBody { writer in
-            defer { Task { await server.releaseGenerationLock() } }
+            defer { Task { await server.releaseGenerationLock(requestID: requestID) } }
             var chunkCount = 0
             do {
-                for try await chunk in stream {
+                for try await chunk in watched {
                     chunkCount += 1
                     let payload: [String: Any] = [
                         "model": model,
@@ -1145,18 +1302,24 @@ public actor HummingbirdServer {
     private func nonStreamingChatResponse(genRequest: GenerateRequest) async throws -> Response {
         // Serialise: MLX engine state isn't safe across overlapping
         // generations. Release on ALL exit paths (success, catch, throw).
-        await acquireGenerationLock()
-        defer { Task { [weak self] in await self?.releaseGenerationLock() } }
+        let requestID = makeRequestID()
+        do {
+            try await acquireGenerationLock(requestID: requestID)
+        } catch {
+            return acquireLockErrorResponse(error)
+        }
+        defer { Task { [weak self] in await self?.releaseGenerationLock(requestID: requestID) } }
 
         // Hop into the engine actor to call generate, then iterate the returned stream.
         let stream = await engine.generate(genRequest)
+        let watched = streamWithWatchdog(stream, timeout: streamWatchdogTimeout)
         var fullText = ""
         var finishReason = "stop"
         var promptTokens = 0
         var completionTokens = 0
 
         do {
-            for try await chunk in stream {
+            for try await chunk in watched {
                 fullText += chunk.text
                 if let usage = chunk.usage {
                     promptTokens = usage.promptTokens
@@ -1206,19 +1369,25 @@ public actor HummingbirdServer {
         // Serialise streaming too — body closure runs outside the actor,
         // so we acquire here and release inside the closure after the
         // last chunk is written.
-        await acquireGenerationLock()
+        let requestID = makeRequestID()
+        do {
+            try await acquireGenerationLock(requestID: requestID)
+        } catch {
+            return acquireLockErrorResponse(error)
+        }
 
         let stream = await engine.generate(genRequest)
+        let watched = streamWithWatchdog(stream, timeout: streamWatchdogTimeout)
         let completionID = "chatcmpl-\(UUID().uuidString)"
         let timestamp = Int(Date().timeIntervalSince1970)
         let model = genRequest.model
         let server = self
 
         let responseBody = ResponseBody { writer in
-            defer { Task { await server.releaseGenerationLock() } }
+            defer { Task { await server.releaseGenerationLock(requestID: requestID) } }
             var chunkCount = 0
             do {
-                for try await chunk in stream {
+                for try await chunk in watched {
                     chunkCount += 1
                     let delta: [String: Any] = ["content": chunk.text]
                     var choice: [String: Any] = ["index": 0, "delta": delta]

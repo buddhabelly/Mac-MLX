@@ -9,6 +9,17 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- **OpenAI-compatible API hangs on `/v1/chat/completions`** (B-029, issue
+  #29). A stalled MLX generation stream used to hold the server-wide
+  generation lock indefinitely because the `defer { Task { … } }`
+  release path only fires when the handler exits. Added a per-chunk
+  watchdog that throws `EngineError.stalled` after 30 s without a
+  token, plus a bounded-wait acquire that returns 503 `server_busy`
+  to queued clients past 60 s. Structured info-level logs at lock
+  acquire / release with a short request ID make future hang reports
+  self-diagnosing from `~/.mac-mlx/logs/`.
+
 ---
 
 ## [0.5.0] - 2026-05-10
