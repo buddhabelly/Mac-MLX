@@ -203,3 +203,57 @@ fallback value silently. Match the tolerance currently exhibited by
 
 ~1 day. `ConfigJSONReader` + refactor (~3h), engine wiring + AppState
 plumbing (~3h), Inspector copy + predicate (~1h), tests (~1h).
+
+---
+
+## Decomposition
+
+**GH issue:** [#13](https://github.com/buddhabelly/Mac-MLX/issues/13)
+**Prereqs:** none (independent), but coordinates with #14
+**Cross-ticket coordination:** with #14 (model card display). Both
+introduce `ConfigJSONReader`. **Strongly recommended: extract
+`ConfigJSONReader` as a shared prereq PR** that lands first; #13
+and #14 then build atop in parallel.
+
+### Atomic sub-tasks
+
+1. **(SHARED with #14) `ConfigJSONReader` helper** with
+   `readModelType`, `readMoEExpertCount`, `readGenerationConfig`,
+   `readArchitectureInfo` (extend in #14) — files: new
+   `MacMLXCore/Sources/MacMLXCore/Managers/ConfigJSONReader.swift`
+   — test: fixture model dirs → expected struct values.
+2. **Refactor existing call sites** through `ConfigJSONReader`:
+   `ModelLibraryManager.swift:161-171` (model_type) and
+   `MLXSwiftEngine.swift:225-246` (MoE expert count) — files:
+   both — test: VLM upgrade outcome unchanged; Gemma 4 MoE guard
+   outcome unchanged for existing fixtures.
+3. **Materialize `authorDefaults: ModelParameters`** from
+   `generation_config.json` overlaid on factory defaults — files:
+   `MacMLXCore/Sources/MacMLXCore/Managers/ConfigJSONReader.swift`
+   + `ModelParametersStore.swift` — test: Qwen-recommended values
+   surface in `authorDefaults`; missing config → factory defaults.
+4. **AppState plumbing**: new `authorDefaults` field on the
+   parameters view-model — files: `macMLX/macMLX/State/AppState.swift`
+   — test: load model → field populates; unload → resets.
+5. **Compose order**: existing override file wins over
+   `authorDefaults` — files: model-load path — test: override
+   on disk + author config present → override wins; absent →
+   author defaults seed the params.
+6. **"Reset to Defaults" copy + predicate** widening — files:
+   `macMLX/macMLX/Views/Inspector/ParametersInspectorView.swift`
+   — test: author config present → button reads "Reset to author
+   defaults"; click → on-disk JSON equals `authorDefaults`;
+   button disabled when `params == authorDefaults`.
+
+### PR boundaries
+
+**Option A (recommended):** sub-task 1+2 ship as a prep PR (shared
+with #14); sub-tasks 3–6 ship as the feature PR.
+**Option B:** one combined PR if a single contributor claims both
+#13 and #14.
+
+### Risks (decomp lens)
+
+Schema drift across HF model families — `max_new_tokens` vs
+`max_length` vs `n_predict`. Log at info level which keys read /
+defaulted so users can self-diagnose via Logs view.

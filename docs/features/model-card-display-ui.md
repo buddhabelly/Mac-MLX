@@ -226,3 +226,63 @@ boundary cases dominate), `LocalModel` field add + Codable
 back-compat (~1h), row chip extensions (~1h), `ModelCardView`
 (~3h), tests with fixtures for at least Qwen3, Llama3, Gemma2,
 mlx-community 4-bit (~2h).
+
+---
+
+## Decomposition
+
+**GH issue:** [#14](https://github.com/buddhabelly/Mac-MLX/issues/14)
+**Prereqs:** see #13 — shares `ConfigJSONReader`
+**Cross-ticket coordination:** with #13 (per-model defaults).
+**Recommended sequence:** #13's prep PR (extracting
+`ConfigJSONReader`) lands first; then #13 and #14 build atop in
+parallel.
+
+### Atomic sub-tasks
+
+1. **(Depends on #13's `ConfigJSONReader` prep)** Extend reader
+   with `readArchitectureInfo`: param count from layer dims,
+   context window from `max_position_embeddings`,
+   `quantization_config.bits`, `model_type` — files:
+   `MacMLXCore/Sources/MacMLXCore/Managers/ConfigJSONReader.swift`
+   — test: Qwen3-8B fixture → `parameterCount: "8B"`,
+   `architecture: "qwen3"`, `contextWindow: 32768`.
+2. **`LocalModel.contextWindow: Int?` field** with back-compat
+   `decodeIfPresent` — files:
+   `MacMLXCore/Sources/MacMLXCore/Models/LocalModel.swift`
+   — test: legacy decode → nil; current decode round-trips.
+3. **Wire reader into `ModelLibraryManager.buildLocalModel`**
+   — files: `ModelLibraryManager.swift` — test: scan returns
+   populated `parameterCount`, `architecture`, `contextWindow`.
+4. **Authoritative quantization** via `config.json`'s
+   `quantization_config.bits`; name-suffix regex stays as
+   fallback — files: same — test: model with config-bits=4 but
+   no `-4bit` suffix → chip still shown.
+5. **Param-count fallback chain** (config metadata → layer-dim
+   math → directory-name regex) — files:
+   `ConfigJSONReader.swift` — test: each fallback engages for
+   its fixture.
+6. **Scan-time I/O caching** (per-scan parsed-JSON dict to
+   avoid duplicate reads) — files: same — test: scan with
+   `ConfigJSONReader` calls `Data(contentsOf:)` ≤ once per dir.
+7. **Compact chips in `LocalModelRow`** — files:
+   `macMLX/macMLX/Views/Library/LocalModelRow.swift` — test:
+   chips render when fields non-nil; suppressed when nil.
+8. **`ModelCardView`** panel — files: new
+   `macMLX/macMLX/Views/Library/ModelCardView.swift` — test:
+   render with full architecture set.
+9. **Remove `// Deferred — v0.3+` markers** at
+   `ModelLibraryManager.swift:127-128` — files: same — test:
+   grep-guard in CI.
+
+### PR boundaries
+
+One PR for sub-tasks 1–9 assuming #13's `ConfigJSONReader` prep
+already merged. If #14 ships before #13, the reader extraction
+moves into this PR's first commit.
+
+### Risks (decomp lens)
+
+Param-count derivation is approximate (misses gating layers,
+embedding tying, MoE expert counts). Document the formula
+inline; mark estimate as approximate in `ModelCardView` UI.

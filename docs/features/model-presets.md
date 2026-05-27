@@ -161,3 +161,50 @@ author-recommended values (step 1+2), not back through the preset.
 ~1 day. Storage actor + struct (~2h), Inspector UI (~3h), built-in
 presets + filter logic (~2h), tests (~1h). Add another half-day if
 the "Manage presets" sheet ends up needing a custom list editor.
+
+---
+
+## Decomposition
+
+**GH issue:** [#12](https://github.com/buddhabelly/Mac-MLX/issues/12)
+**Prereqs:** ideally **#4 lands first** so presets can persist the
+widened sampling field surface. Compose-order ambiguity flagged in
+Risks above is resolved by #13 (per-model defaults) — sequence
+#13 → #12 if compose-order matters for built-in presets.
+**Cross-ticket coordination:** with #13. Compose order:
+factory → generation_config.json (#13) → preset (#12) → per-model
+edits. Both tickets touch `ModelParametersStore`.
+
+### Atomic sub-tasks
+
+1. **`PresetStore` actor + `Preset` struct** with disk schema at
+   `~/.mac-mlx/presets/<percent-encoded-name>.json` — files: new
+   `MacMLXCore/Sources/MacMLXCore/Managers/PresetStore.swift`
+   — test: create + load + delete round-trip.
+2. **Three built-in presets** (Creative, Balanced, Deterministic)
+   shipped as bundle resources — files: same + `Resources/Presets/`
+   — test: built-in Balanced equals `ModelParameters.default`
+   byte-for-byte.
+3. **Apply-preset compose logic** — files: same — test: `null`
+   fields in preset do NOT touch current value; non-null fields
+   overwrite + persist via `ModelParametersStore`.
+4. **`compatibleModels: [String]?` filter** — files: same — test:
+   loaded model not in list → picker hides preset or shows
+   "(filtered out)".
+5. **UI picker + "Save current as preset" + "Manage presets" sheets**
+   — files: `macMLX/macMLX/Views/Inspector/ParametersInspectorView.swift`
+   + new sheet views — test: manual; document the click-through.
+6. **Rename = move (not copy+delete)** — files:
+   `PresetStore.swift` — test: rename preserves inode;
+   `schemaVersion` unchanged.
+
+### PR boundaries
+
+One PR for sub-tasks 1–6. Sub-task 5 (UI) is the largest piece
+— if it grows past ~300 LOC, split storage (1–4, 6) from UI (5).
+
+### Risks (decomp lens)
+
+APFS case-insensitivity (`Creative` vs `creative`) — normalise to
+NFC + lowercase for filename derivation; preserve display casing
+in the JSON body.
