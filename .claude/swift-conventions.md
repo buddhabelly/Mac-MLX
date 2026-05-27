@@ -2,14 +2,28 @@
 
 ## Language & SDK Requirements
 
-- Swift 5.9+
-- macOS 14.0+ deployment target
-- Apple Silicon only (no x86_64 slices needed)
-- Xcode 15+
+- **Swift 6** (the project ships with strict concurrency enabled
+  end-to-end — see "Concurrency" below).
+- macOS 14.0+ deployment target.
+- Apple Silicon only (no x86_64 slices needed).
+- Xcode 15+ (Swift 6 toolchain — the CI workflow pins Xcode 26.4.1
+  per `release.yml`).
 
 ## Concurrency
 
-Always use Swift structured concurrency. No callbacks, no Combine for new code.
+Always use Swift structured concurrency. No callbacks, no Combine
+for new code. **Strict concurrency must be clean** — the SPM build
+runs with `-Xswiftc -strict-concurrency=complete`:
+
+```bash
+swift build --package-path MacMLXCore -Xswiftc -strict-concurrency=complete
+```
+
+Don't introduce `@unchecked Sendable`, `nonisolated(unsafe)`, or
+`@preconcurrency` import suppressions without a code comment
+explaining the constraint and an issue tracking the eventual
+removal. Sendable diagnostics are not warnings to silence — they
+are correctness signals.
 
 ```swift
 // ✅ Correct
