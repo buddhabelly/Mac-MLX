@@ -128,3 +128,43 @@ should contain every new field after at least one tweak.
 - Live preview of "what does this parameter do" — tooltips/`.help`
   is sufficient.
 - Stop sequence chip-list editor (defer per above).
+
+---
+
+## Decomposition
+
+**GH issue:** [#7](https://github.com/buddhabelly/Mac-MLX/issues/7)
+**Prereqs:** #4 (widened struct), #3 (audit), #2 (textbox spec)
+**Cross-ticket coordination:** independent of #5/#6 — UI is
+engine-side, not wire-side. Can land in parallel with handler work
+once #4 merges.
+
+### Atomic sub-tasks
+
+1. **Add Top K + Min P rows above the fold** — files:
+   `macMLX/macMLX/Views/Inspector/ParametersInspectorView.swift`
+   — test (manual, per ticket): values persist; restart loads them
+   from disk.
+2. **"Advanced" disclosure group** with rep / freq / presence
+   penalty rows + their context-size siblings — files: same
+   — test: collapsed by default; expand reveals six controls.
+3. **Apply textbox spec (#2)** to every continuous-value row
+   — files: shared `SliderTextboxRow.swift` (extract if not
+   already) — test: typing `0.73` into the textbox commits the
+   value the slider would emit at the same position.
+4. **Reset-to-Defaults clears new fields** — files: same view
+   — test: click → all eight new fields revert.
+5. **No per-model JSON yet** — files: same — test: load a brand-new
+   model → render shows defaults, no zero-vs-nil bugs in the new
+   rows.
+
+### PR boundaries
+
+One PR for sub-tasks 1–5. Sub-task 3 hard-depends on the textbox
+spec (#2) being adopted — file as a prep PR if not.
+
+### Risks (decomp lens)
+
+Advanced-group expand re-layout jank on Retina. Measure on a
+physical Retina display before declaring done; verify no
+first-paint flash.

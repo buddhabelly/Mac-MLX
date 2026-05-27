@@ -145,3 +145,44 @@ Add to existing test files (don't create new bare-bones ones):
 - **`stop` sequences may need engine-side stopping criterion vs
   HTTP-handler-side post-processing.** The audit tells us which.
   Implement here whichever is engine-side.
+
+---
+
+## Decomposition
+
+**GH issue:** [#4](https://github.com/buddhabelly/Mac-MLX/issues/4)
+**Prereqs:** #3 (audit — completed)
+**Cross-ticket coordination:** Field names frozen here become the
+wire-contract for both #5 (OpenAI handler) and #6 (Ollama handler).
+Coordinate field-name bikeshed BEFORE merging this ticket — renaming
+after #5/#6 land is a 3-way diff.
+
+### Atomic sub-tasks
+
+1. **Widen `GenerationParameters`** with the eight optional fields
+   from the post-audit table — files: `MacMLXCore/Sources/MacMLXCore/Engine/GenerateRequest.swift`
+   — test: round-trip encode/decode with all eight fields set.
+2. **Backward-compat decode** in `ModelParametersStore` — files:
+   `MacMLXCore/Sources/MacMLXCore/Managers/ModelParametersStore.swift`
+   — test: pre-v0.6 JSON blob (`temperature`/`topP`/`maxTokens`/`stream`
+   only) decodes with new fields `nil`/`[]`.
+3. **Engine wiring** in `MLXSwiftEngine.generate(_:)` — files:
+   `MacMLXCore/Sources/MacMLXCore/Engine/MLXSwiftEngine.swift`
+   — test: each non-nil field reaches the underlying
+   `MLXLMCommon.GenerateParameters` unchanged; `nil` leaves the
+   library default in place.
+4. **`Float` vs `Double` boundary discipline** for penalty fields
+   — files: same — test: no implicit conversion (compile-time)
+   between Mac-MLX's `GenerationParameters` and upstream's
+   `GenerateParameters`.
+
+### PR boundaries
+
+All four sub-tasks ship as **one PR**. Partial landing creates dead
+API surface that misleads handler authors — see Risks above.
+
+### Risks (decomp lens)
+
+Default coercion (`nil` → `0`) drift in sub-task 3. Tests must
+assert against the *library's* documented default, not the
+hard-coded zero.

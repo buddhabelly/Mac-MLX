@@ -108,3 +108,45 @@ In `HummingbirdServerTests` (Ollama suite):
   potential future top-level `stop` could shadow each other.
   Decide on a precedence (Ollama always nests sampling controls
   under `options`, so this is unlikely to bite, but document).
+
+---
+
+## Decomposition
+
+**GH issue:** [#6](https://github.com/buddhabelly/Mac-MLX/issues/6)
+**Prereqs:** #4 (widened struct), ideally #5 lands first so the
+shared `StopSequenceMatcher` exists.
+**Cross-ticket coordination:** with #5 (OpenAI handler). **Reuse
+`StopSequenceMatcher`** from #5 — do NOT fork. Coordination point:
+both handlers must produce the **same `GenerationParameters` field
+name** regardless of which wire vocabulary the client speaks
+(`repeat_penalty` and `repetition_penalty` both end up as
+`.repetitionPenalty`).
+
+### Atomic sub-tasks
+
+1. **Map Ollama `options.*` keys** → `GenerationParameters` fields
+   — files: `MacMLXCore/Sources/MacMLXCore/Server/HummingbirdServer.swift`
+   (Ollama handler block) — test: `options.repeat_penalty=1.1` →
+   `GenerationParameters.repetitionPenalty=1.1`.
+2. **Translate field aliases** (`num_predict` → `maxTokens`,
+   `repeat_last_n` → `repetitionContextSize`) — files: same
+   — test: each alias resolves to the canonical field; canonical
+   names also accepted (forward-compat).
+3. **Reject unsupported** (`mirostat`, `tfs_z`, `typical_p`) with
+   Ollama-shape `{"error": "..."}` body — files: same — test: each
+   unsupported field → 400 with field name in body.
+4. **Reuse `StopSequenceMatcher`** for `options.stop` — files: same
+   — test: ollama-shape stop list applies identically to the
+   OpenAI handler's stop behaviour (fixture parity test).
+
+### PR boundaries
+
+One PR for sub-tasks 1–4. **Do not merge before #5** if the matcher
+lives in #5's PR.
+
+### Risks (decomp lens)
+
+Ollama field-name churn upstream — pin to a documented Ollama
+version in the test fixtures; comment links to the Ollama docs
+revision the mapping is based on.

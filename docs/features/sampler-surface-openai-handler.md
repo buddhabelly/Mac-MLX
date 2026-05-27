@@ -122,3 +122,45 @@ In `HummingbirdServerTests`:
   the streaming response started, we need to send an SSE `error`
   event, not a regular HTTP 400. Validate at parse time (before
   starting the stream) to avoid this.
+
+---
+
+## Decomposition
+
+**GH issue:** [#5](https://github.com/buddhabelly/Mac-MLX/issues/5)
+**Prereqs:** #4 (must merge first — uses widened struct)
+**Cross-ticket coordination:** with #6 (Ollama handler). Both
+handlers must agree on `GenerationParameters` field semantics.
+Recommended: extract the streaming substring matcher (sub-task 3
+below) into a shared helper so #6 can reuse it without forking.
+Ship #5 first; #6 imports the helper.
+
+### Atomic sub-tasks
+
+1. **Decode supported OpenAI fields** on `/v1/chat/completions`
+   request — files: `MacMLXCore/Sources/MacMLXCore/Server/HummingbirdServer.swift`
+   (OpenAI handler block) — test: full request body →
+   `GenerationParameters` populated end-to-end.
+2. **Reject unsupported fields with HTTP 400** (`logprobs`,
+   `n > 1`, `seed` per parent-epic decision, plus any audit-ruled-out)
+   — files: same — test: each unsupported field → 400 with body
+   that names the field.
+3. **Streaming substring matcher** for `stop` (string OR array of
+   strings) — files: new helper `MacMLXCore/Sources/MacMLXCore/Server/StopSequenceMatcher.swift`
+   + handler wire — test: chunk boundary case — fixture where `"stop"`
+   straddles two chunks → stream terminates with `finish_reason: "stop"`
+   and trims the partial match from the output.
+4. **Backward-compat byte-identity test** — files: existing
+   `HummingbirdServerTests.swift` — test: legacy-shape request
+   (just `temperature`/`top_p`/`max_tokens`) → byte-identical token
+   stream to main.
+
+### PR boundaries
+
+One PR for sub-tasks 1–4. Sub-task 3 (matcher) is the riskiest —
+spike chunk-boundary fixture before committing to the design.
+
+### Risks (decomp lens)
+
+`stop` as substring vs token-ID — engine stops on token IDs only.
+Never push substring-stop into the engine — it stays handler-side.
