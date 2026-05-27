@@ -105,20 +105,23 @@ struct ChatInputView: View {
                 : "Load a vision-capable model (Qwen-VL, Gemma-3, SmolVLM, …) to attach images"
             )
 
-            // Auto-growing TextField keeps the cursor vertically centered
-            // on a single line and expands to up to 5 lines. macOS 14+.
-            TextField(
-                isModelLoaded ? "Message…" : "Load a model first",
+            // Auto-growing NSTextView-backed composer. Wrapping AppKit
+            // here (instead of SwiftUI `TextField`) lets us own the
+            // keyDown flow so plain Return submits while Shift+Return
+            // (and Option+Return) insert a literal "\n" at the cursor.
+            // See docs/features/chat-input-shift-return-newline.md.
+            ChatInputTextView(
                 text: $text,
-                axis: .vertical
+                placeholder: isModelLoaded ? "Message…" : "Load a model first",
+                isEnabled: !(isGenerating || !isModelLoaded),
+                font: NSFont.preferredFont(forTextStyle: .body),
+                minLines: 1,
+                maxLines: 5,
+                onSubmit: {
+                    if canSend { onSend() }
+                }
             )
-            .textFieldStyle(.plain)
-            .lineLimit(1...5)
-            .font(.body)
-            .disabled(isGenerating || !isModelLoaded)
-            .onSubmit {
-                if canSend { onSend() }
-            }
+            .frame(maxWidth: .infinity)
 
             // Send / Stop button
             if isGenerating {
