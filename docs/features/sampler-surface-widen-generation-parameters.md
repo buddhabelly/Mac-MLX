@@ -27,6 +27,44 @@ The struct widening and the engine wiring **must land together** —
 fields without engine wiring create dead API surface that misleads
 HTTP handler authors (who'd then wire fields that silently no-op).
 
+## Post-audit update (2026-05-27)
+
+Audit at
+[sampler-surface-audit-mlx-swift-lm.md](./sampler-surface-audit-mlx-swift-lm.md)
+confirms five sampler controls + four context sizes are wired in
+the engine. **Final field list:**
+
+| Field | Type | Default | Maps to (mlx-swift-lm 3.31.3) |
+|---|---|---|---|
+| `topK` | `Int?` | `nil` → engine uses `0` (disabled) | `GenerateParameters.topK` |
+| `minP` | `Float?` | `nil` → engine uses `0.0` (disabled) | `GenerateParameters.minP` |
+| `repetitionPenalty` | `Float?` | `nil` | `GenerateParameters.repetitionPenalty` |
+| `repetitionContextSize` | `Int?` | `nil` → engine uses `20` | `GenerateParameters.repetitionContextSize` |
+| `frequencyPenalty` | `Float?` | `nil` | `GenerateParameters.frequencyPenalty` |
+| `frequencyContextSize` | `Int?` | `nil` → engine uses `20` | `GenerateParameters.frequencyContextSize` |
+| `presencePenalty` | `Float?` | `nil` | `GenerateParameters.presencePenalty` |
+| `presenceContextSize` | `Int?` | `nil` → engine uses `20` | `GenerateParameters.presenceContextSize` |
+
+**Use `Float` (not `Double`) for the penalty fields** — matches
+upstream exactly and avoids a per-call conversion hop.
+
+**Dropped from this ticket:**
+
+- **`seed`** — engine has no public API to inject one. Two paths
+  forward (parent epic's "Seed handling" section):
+  - If we go with **option 2** (custom-sampler workaround), add
+    `seed: UInt64?` here but **engine wiring uses the explicit-
+    sampler `TokenIterator` overload at `Evaluate.swift:616-637`**,
+    not `GenerateParameters.sampler()`. Spec that path in a
+    follow-up note here before implementing.
+  - If we go with **option 1** (accept-but-ignore), don't add the
+    field at all — let the HTTP handlers respond with a clear
+    caveat in the body.
+- **`stop`** — engine stops on token IDs only. Substring stops are
+  HTTP-handler-side concern; the field does not belong on
+  `GenerationParameters`. Stays on `GenerateRequest` (or the
+  handler's request context) so the streaming consumer can match.
+
 ## Implementation outline
 
 1. **Widen `GenerationParameters`** with optional fields. All new

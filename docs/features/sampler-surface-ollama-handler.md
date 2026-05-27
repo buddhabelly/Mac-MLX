@@ -23,23 +23,32 @@ is the same widened `GenerationParameters`.
 
 ## Wire fields to handle
 
-Ollama's `options` object accepts (from the Ollama docs):
+## Post-audit update (2026-05-27) — concrete plan
 
-| Ollama field | Maps to | Notes |
-|---|---|---|
-| `temperature` | `params.temperature` | already wired |
-| `top_p` | `params.topP` | already wired |
-| `num_predict` | `params.maxTokens` | already wired |
-| `top_k` | `params.topK` | new — only if audit confirms |
-| `min_p` | `params.minP` | new |
-| `repeat_penalty` | `params.repetitionPenalty` | **note: Ollama's name** |
-| `repeat_last_n` | `params.repetitionContextSize` | new |
-| `seed` | `params.seed` | new |
-| `stop` | `params.stop` | new — array of strings in Ollama |
-| `frequency_penalty` | `params.frequencyPenalty` | new — if audit confirms |
-| `presence_penalty` | `params.presencePenalty` | new — if audit confirms |
-| `num_ctx` | out of scope (context window is a load-time setting) | document but don't accept |
-| `mirostat`, `tfs_z`, `typical_p` | out of scope (not in mlx-swift-lm AFAIK) | HTTP 400 |
+Audit confirms five engine-supported sampler controls + four
+context sizes; `seed` and substring `stop` need handler-side or
+upstream work. Mapping from Ollama's vocabulary to our internal
+`GenerationParameters`:
+
+| Ollama field | Handler action |
+|---|---|
+| `temperature` | already wired |
+| `top_p` | already wired |
+| `num_predict` | already wired → `params.maxTokens` |
+| `top_k` | decode → `params.topK` |
+| `min_p` | decode → `params.minP` |
+| `repeat_penalty` | decode → `params.repetitionPenalty` *(Ollama's name)* |
+| `repeat_last_n` | decode → `params.repetitionContextSize` *(Ollama's name)* |
+| `frequency_penalty` | decode → `params.frequencyPenalty` |
+| `presence_penalty` | decode → `params.presencePenalty` |
+| `seed` | engine doesn't honour it natively. Same call as OpenAI handler — pick from parent epic's "Seed handling". |
+| `stop` (array of strings) | substring matcher in this handler — same as OpenAI handler's "stop implementation note". Reuse the streaming-matcher utility added by the OpenAI ticket. |
+| `num_ctx` | document as load-time setting; out of scope here |
+| `mirostat`, `tfs_z`, `typical_p` | HTTP 400 (engine doesn't support) |
+
+The internal `GenerationParameters` shape is identical regardless
+of which wire vocabulary the client uses — the OpenAI and Ollama
+handlers map onto the same struct.
 
 ## Why HTTP 400 instead of "ignore"
 

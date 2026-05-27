@@ -33,18 +33,43 @@ Power users running sampling experiments can't tune `top_k`, `min_p`,
 After all children land, the following parameters are honoured
 end-to-end (UI ↔ HTTP ↔ engine) OR explicitly refused with HTTP 400
 when the underlying engine can't support them — but never silently
-dropped:
+dropped.
 
-- `top_k`
-- `min_p`
-- `repetition_penalty` + `repetition_context_size`
-- `frequency_penalty` *(OpenAI spec; distinct from repetition_penalty)*
-- `presence_penalty` *(OpenAI spec)*
-- `seed` *(determinism)*
-- `stop` *(stop sequences)*
+### Post-audit (2026-05-27) — verdict per parameter
 
-The exact subset depends on what mlx-swift-lm 3.31.3 actually
-honours — that determination is **child #1** below.
+| Parameter | Engine support? | Plan |
+|---|---|---|
+| `top_k` | ✓ | Wire end-to-end |
+| `min_p` | ✓ | Wire end-to-end |
+| `repetition_penalty` + `repetition_context_size` | ✓ | Wire end-to-end (multiplicative math) |
+| `frequency_penalty` + `frequency_context_size` | ✓ | Wire end-to-end (OpenAI-spec additive math, distinct from repetition_penalty) |
+| `presence_penalty` + `presence_context_size` | ✓ | Wire end-to-end (OpenAI-spec, additive, idempotent per unique token) |
+| `seed` | **✗** — no `GenerateParameters` field, no public injection API | See "Seed handling" below — three options, none zero-cost |
+| `stop` (substring sequences) | **✗** — engine stops on token IDs only | Implement HTTP-handler-side as a streaming substring matcher with early `AsyncStream` termination. Engine-side is not an option in 3.31.3. |
+
+Full audit + line citations: [sampler-surface-audit-mlx-swift-lm.md](./sampler-surface-audit-mlx-swift-lm.md).
+
+### Seed handling — pick one
+
+Audit confirmed per-request RNG isolation holds (samplers use a
+TaskLocal `withRandomState` scope), but the RNG is **time-seeded
+per sampler instance** with no public injection point. Three real
+paths:
+
+1. **Accept-but-ignore with a documented caveat.** API surface
+   matches OpenAI's; behaviour is non-deterministic; the docs and
+   the request 200 response say so.
+2. **Custom sampler workaround.** Build a `LogitSampler` that wraps
+   `MLXRandom.RandomState(seed: …)`, route through the explicit-
+   sampler `TokenIterator` overload at `Evaluate.swift:616-637`.
+   `GenerateParameters.processor()` still supplies the penalty
+   chain unchanged. **Local-only; no upstream PR needed.**
+3. **File an upstream PR** to add `seed: UInt64?` to
+   `GenerateParameters` + thread to `TopPSampler.init` /
+   `CategoricalSampler.init`. Pin a fork until accepted.
+
+Recommended: **(2) for v0.6**, **(3) as a parallel upstream PR**
+that lets us un-fork later.
 
 ## Child tickets
 

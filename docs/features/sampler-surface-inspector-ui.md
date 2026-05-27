@@ -24,31 +24,40 @@ the default UX stays uncluttered.
 
 ## Proposed layout
 
-Order matters in the Sampling section. Suggested grouping after the
-audit confirms support — drop any row whose engine support is `✗`:
+## Post-audit update (2026-05-27) — locked layout
+
+Audit at
+[sampler-surface-audit-mlx-swift-lm.md](./sampler-surface-audit-mlx-swift-lm.md)
+removes the uncertainty. **Seed and stop-sequence rows are out of
+this UI ticket entirely** — engine doesn't honour `seed`, and
+`stop` is HTTP-handler-side (UI exposure can come back as a
+follow-up if/when the chip-list editor pays for itself).
 
 ```
 Section: Sampling
-  ─ Temperature      [slider]  [textbox]   (existing — but apply spec)
-  ─ Top P            [slider]  [textbox]   (existing — apply spec)
-  ─ Top K            [slider]  [textbox]   (new, if supported)
-  ─ Max Tokens       [textfield] [stepper] (existing, unchanged)
+  ─ Temperature           [slider]  [textbox]    (existing — apply spec)
+  ─ Top P                 [slider]  [textbox]    (existing — apply spec)
+  ─ Top K                 [slider]  [textbox]    (new — engine ✓)
+  ─ Max Tokens            [textfield] [stepper]  (existing, unchanged)
 
 Section: Sampling — Advanced  (collapsed by default)
-  ─ Min P                [slider]  [textbox]
-  ─ Repetition Penalty   [slider]  [textbox]   (range 0.5…2.0, step 0.05)
-  ─ Repetition Window    [textfield] [stepper] (integer; like Max Tokens)
-  ─ Seed                 [textfield only]      (UInt64; blank = random)
-  ─ Stop Sequences       [chip-list editor]    (defer if non-trivial — see below)
+  ─ Min P                 [slider]  [textbox]    (engine ✓; range 0…0.5, step 0.01)
+  ─ Repetition Penalty    [slider]  [textbox]    (engine ✓; range 0.8…1.5, step 0.01)
+  ─ Repetition Window     [textfield] [stepper]  (engine ✓; integer, default 20)
+  ─ Frequency Penalty     [slider]  [textbox]    (engine ✓; OpenAI-spec math)
+  ─ Presence Penalty      [slider]  [textbox]    (engine ✓; OpenAI-spec math)
 
-Section: System Prompt  (unchanged)
-Section: LoRA Adapter   (unchanged)
+Section: System Prompt   (unchanged)
+Section: LoRA Adapter    (unchanged)
 ```
 
-**`frequency_penalty` and `presence_penalty`** are OpenAI-spec
-fields with different math than `repetition_penalty`. Only surface
-in the UI if the audit confirmed engine support. If exposed, put
-them in Advanced.
+- **Seed** is deferred. Engine has no public seed-injection API;
+  any UI row would be a lie. Re-add when either (a) the upstream
+  PR lands or (b) the custom-sampler workaround lands in the
+  widen/engine ticket.
+- **Stop sequences** is deferred. UI value-add is real but
+  HTTP-only exposure covers power users. Revisit if user feedback
+  asks for it.
 
 ## The textbox spec
 

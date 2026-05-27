@@ -23,20 +23,39 @@ what this ticket exists to fix.
 
 ## Wire fields to handle
 
-For each one, what to do depends on the audit:
+## Post-audit update (2026-05-27) — concrete plan
 
-| Wire field | If audit says "supported" | If audit says "unsupported" |
-|---|---|---|
-| `seed` | decode → `params.seed` | HTTP 400, message naming the field |
-| `frequency_penalty` | decode → `params.frequencyPenalty` | HTTP 400 |
-| `presence_penalty` | decode → `params.presencePenalty` | HTTP 400 |
-| `stop` (string or array) | decode → `params.stop` | HTTP 400 |
-| `top_logprobs` / `logprobs` | always HTTP 400 (out of scope) | always HTTP 400 |
-| `n` (response count) | always HTTP 400 (out of scope) | always HTTP 400 |
-| `tools` / `function_call` | leave alone — covered by MCP path | n/a |
+Audit at
+[sampler-surface-audit-mlx-swift-lm.md](./sampler-surface-audit-mlx-swift-lm.md):
 
-OpenAI also defines `top_k` in some flavours (Anthropic-style); if
-mlx-swift-lm honours it and the audit confirms, decode it too.
+| Wire field | Handler action |
+|---|---|
+| `temperature`, `top_p`, `max_tokens`, `stream` | already wired, unchanged |
+| `top_k` | decode → `params.topK` |
+| `min_p` *(some OpenAI-compatible servers expose this)* | decode → `params.minP` |
+| `frequency_penalty` | decode → `params.frequencyPenalty` (engine supports) |
+| `presence_penalty` | decode → `params.presencePenalty` (engine supports) |
+| `seed` | **engine doesn't honour it natively** — pick per epic's "Seed handling" decision. Recommended: 200 + ignore for v0.6, document in response metadata if there's a clean way; or 400 with a clear message. Do **not** silently drop. |
+| `stop` (string or array) | **engine has no stop-sequence support** — implement in this handler as a streaming substring matcher: buffer outgoing text, match against each provided substring, early-terminate the `AsyncStream` consumer when matched. Decode as `String` *or* `[String]` (OpenAI accepts both). Engine-side `extraEOSTokens` only handles **single-token** strings via tokenizer lookup — useful for `<\|im_end\|>` but not arbitrary substrings. |
+| `top_logprobs` / `logprobs` | always HTTP 400 (out of scope this epic) |
+| `n > 1` | always HTTP 400 (out of scope this epic) |
+| `tools` / `function_call` | leave alone — covered by MCP path |
+
+### `stop` implementation note
+
+Engine emits `AsyncThrowingStream<GenerateChunk, Error>`. The
+handler wraps that consumer in a new stream that:
+
+1. Maintains a sliding text buffer (length = max stop-string length).
+2. After each chunk, scans the buffer for any stop substring.
+3. On match: truncates the chunk *up to* the match start, yields
+   the truncated piece, calls `continuation.finish()`, then closes
+   the upstream task (`onTermination` at `Evaluate.swift:1763-1767`
+   cancels the engine task — ~few-ms continued work is acceptable
+   per the audit).
+
+Counts as Mac-MLX-side feature; doesn't need anything from the
+widening ticket beyond the existing `GenerateRequest` plumbing.
 
 ## Why HTTP 400 instead of "ignore"
 
