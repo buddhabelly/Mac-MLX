@@ -1,5 +1,11 @@
 # Sampler Surface Audit — mlx-swift-lm 3.31.3
 
+**Status:** done (findings landed 2026-05-27 — see "Findings" section)
+**Parent:** [expose-full-sampling-parameter-surface.md](./expose-full-sampling-parameter-surface.md)
+**Touches:** investigative only — references upstream `mlx-swift-lm` 3.31.3 + `mlx-swift` checkouts, no code changes.
+
+---
+
 ## Context
 
 The macMLX project currently exposes only four generation parameters end-to-end
