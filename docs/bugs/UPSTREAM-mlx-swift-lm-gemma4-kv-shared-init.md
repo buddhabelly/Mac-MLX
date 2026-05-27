@@ -1,6 +1,6 @@
 # UPSTREAM: mlx-swift-lm — Gemma 4 KV-shared init mismatch
 
-**Status:** open · finding documented · not filed upstream yet
+**Status:** open · finding documented · **filed upstream as comment on #282** ([link](https://github.com/ml-explore/mlx-swift-lm/issues/282#issuecomment-4555638123))
 **Target repo:** `ml-explore/mlx-swift-lm`
 **Pinned version where reproduced:** `3.31.3` (Mac-MLX `Package.resolved`)
 **Related upstream issue:** [`ml-explore/mlx-swift-lm#282`](https://github.com/ml-explore/mlx-swift-lm/issues/282)
@@ -18,12 +18,31 @@ fix on real weights.
 
 ## Symptom
 
-Loading a Gemma 4 checkpoint with `num_kv_shared_layers > 0` (default in
-published Gemma-4 configs is `20`) fails at weight resolution. The
+Loading a Gemma 4 checkpoint with `num_kv_shared_layers > 0` fails (or
+would fail, see "Open question" below) at weight resolution. The
 safetensors file has no `k_proj` / `v_proj` / `k_norm` / `v_norm` tensors
 for the upper `num_kv_shared_layers` layers, but the Swift port allocates
 those modules eagerly for every layer — so the weight loader looks for
 keys that don't exist.
+
+Verified values from a primary source: `google/gemma-4-E4B-it/config.json`
+has `text_config.num_hidden_layers: 42` and
+`text_config.num_kv_shared_layers: 18`, so 18 of the 42 layers are
+KV-shared (and don't carry their own K/V projections in the safetensors).
+
+**Multimodal note (corrected from earlier scratch):** every published
+main Gemma 4 model (`gemma-4-E4B-it`, `gemma-4-E2B-it`,
+`gemma-4-26B-A4B-it`, `gemma-4-31b-it`) is multimodal — text + image +
+audio + video. There is no text-only `gemma4` main variant. The text
+decoder lives in `Libraries/MLXLLM/Models/Gemma4Text.swift` and is used
+as a sub-component during VLM init. Therefore the load-time init in
+`Attention.init` runs regardless of which factory the consumer goes
+through (LLM-factory or VLM-factory).
+
+The text-only `gemma4_text` model_type that does exist in HF belongs to
+the **speculative-decoding drafter** (`gemma-4-E4B-it-assistant-bf16`
+etc.), which is Gap 1 of #282 (unregistered model_type), not the same
+class of model as the main checkpoint.
 
 ## Root cause
 
@@ -110,24 +129,41 @@ if hasKV {
 self.hasKV = hasKV
 ```
 
+## Open question
+
+The OP of upstream #282 reported Gap 2 (MoE-keys missing for
+`mlx-community/gemma-4-26b-a4b-it-4bit`). If Gap 4 fired first during
+that load, they wouldn't have seen Gap 2's symptom — the load would
+have died earlier on the missing K/V projection keys for the upper
+18-or-however-many KV-shared layers. Two possibilities to rule out:
+
+1. **`num_kv_shared_layers == 0` on the 26B variant** — different
+   scaling per model size. Verify by reading the 26B config.
+2. **Tolerant weight loader path** — mlx-swift-lm may skip declared
+   `Linear`/`RMSNorm` modules whose keys are absent in the safetensors,
+   in which case Gap 4 is latent (memory waste only) until forward,
+   where the shared_kv branch saves us anyway. Verify by reading the
+   weight-resolution path in `MLXNN` / `Module.update(parameters:)`.
+
+Until verified, the upstream comment hedges with "would block" rather
+than "blocks." Resist asserting universal Gemma 4 load failure without
+the empirical bit set.
+
 ## Repro recipe (for upstream comment, once written)
 
-Smallest published Gemma 4 with `num_kv_shared_layers > 0` accessible
-from a Swift-only test rig. Candidates (from upstream #282's table):
+Direct repro on a published Gemma 4 main checkpoint via the **VLM**
+factory (since all main checkpoints are multimodal). Smallest published
+option is `mlx-community/gemma-4-E2B-it-4bit` (~3 GB) or
+`mlx-community/gemma-4-E4B-it-4bit` (~5 GB). Cross-reference with
+Python (`mlx-lm` ≥ 0.31.3 + `mlx-vlm`) loading the same checkpoint
+successfully to bound the scope to "Swift port specifically."
 
-- `mlx-community/gemma-4-E4B-it-assistant-bf16` (~182 MB) — but this
-  is `model_type: gemma4_assistant` (Gap 1 of #282), so blocked
-  before our gap fires.
-- `mlx-community/gemma-4-26b-a4b-it-4bit` — 26B MoE, blocked by Gap 2
-  of #282.
-- `mlx-community/gemma-4-31b-it-4bit` — 31B dense; loads in current
-  Swift port (per #282's Gap 3 description, the SIGTRAP fires at
-  generate, not load — so this one passes the gap we're describing).
-
-Implication: a clean repro on a **plain** `gemma4` checkpoint with
-`num_kv_shared_layers > 0` may need a `gemma4` (not 4-assistant)
-text-only model that doesn't fall into Gaps 2/3 first. Need to
-identify or convert one before opening the upstream comment.
+Sidecar option for isolating just the text-decoder bug: convert a
+checkpoint that strips the vision and audio towers, leaving only the
+`gemma4_text` decoder. mlx-lm's conversion utilities (already vendored
+under `scripts/model-convert/`) can probably emit this. Out of scope
+for the upstream comment; useful if a focused unit test is desired
+later.
 
 ## Path forward
 
