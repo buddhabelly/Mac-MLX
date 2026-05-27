@@ -194,3 +194,57 @@ Large. ~600 LOC plus tests. Biggest unknown: whether mlx-swift-lm's
 `KVCache` actually allows mid-pipeline state snapshotting cleanly, or
 whether we need the warmup-and-snapshot dance. Spike that first
 before committing to the design.
+
+---
+
+## Decomposition
+
+**GH issue:** [#10](https://github.com/buddhabelly/Mac-MLX/issues/10)
+**Prereqs:** none
+**Cross-ticket coordination:** with #11 (prefill caching). Sequence:
+**#10 first** — adds the content-prefix index + byte-budget
+enforcement. #11 layers conversation-UUID key atop the same
+`PromptCacheStore`. Both share Phase 3's byte-budget mechanism.
+
+### Atomic sub-tasks
+
+1. **Spike: KV snapshot at prefix boundary.** Before design lock-in,
+   verify mlx-swift-lm's `KVCache.state` permits a clean
+   mid-pipeline snapshot (vs needing the warmup-and-discard dance).
+   Files: throwaway sketch under `scripts/spikes/` — test: snapshot
+   round-trips through restore.
+2. **`PromptCachePrefixKey` type** — token-prefix hashing helper
+   — files: new `MacMLXCore/Sources/MacMLXCore/Engine/PromptCachePrefixKey.swift`
+   — test: same tokens → same hash; differing → differing; length
+   prefix included so disparate sequences sharing leading tokens
+   don't collide.
+3. **Prefix-index dict** alongside exact-key dict in
+   `PromptCacheStore` — files:
+   `MacMLXCore/Sources/MacMLXCore/Engine/PromptCacheStore.swift`
+   — test: cross-conversation system-prompt HIT path engages.
+4. **Restore + suffix-only prefill** in `MLXSwiftEngine.runLLMGeneration`
+   — files: `MLXSwiftEngine.swift` — test: B's TTFT after A's
+   completion dominated by one user-message worth of tokens, not
+   full system+user prefill.
+5. **Byte budget enforcement** (the `kvCacheHotMB` setting that
+   was previously unwired) — files: `PromptCacheStore.swift`
+   — test: 5 distinct prompts × 80MB each, budget 100MB → ≤2
+   resident at any time.
+6. **VLM bypass** — files: `runVLMGeneration` path — test: VLM gen
+   does NOT engage the prefix cache.
+7. **`clearAll` extension** for prefix-key dict + cold tier — files:
+   same — test: full purge clears both indexes + both cold-tier
+   subdirs.
+
+### PR boundaries
+
+One PR for sub-tasks 2–7 (sub-task 1 is a throwaway spike, lands
+outside the PR or as a discarded prefix commit). If the spike rules
+the clean-snapshot path out, redesign sub-task 4 with the warmup
+dance BEFORE the rest of the PR builds.
+
+### Risks (decomp lens)
+
+Mid-stream snapshot subtlety — spike resolves this. Tokenizer-config
+drift across model upgrades — include tokenizer-config hash in the
+key (called out as #2 sub-task to make it explicit).

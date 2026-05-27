@@ -187,3 +187,47 @@ intersection is fiddly and there's no way to write a true end-to-end
 test without inducing real OS pressure. Biggest unknown: whether
 `.warning` events are noisy enough on real machines that we need
 hysteresis beyond the simple 5s debounce.
+
+---
+
+## Decomposition
+
+**GH issue:** [#9](https://github.com/buddhabelly/Mac-MLX/issues/9)
+**Prereqs:** ideally **#8 lands first** so the shared
+`ModelPool.tryEvict(reason:)` helper exists.
+**Cross-ticket coordination:** with #8 (Model TTL) — see #8 for
+helper sequencing.
+
+### Atomic sub-tasks
+
+1. **`MemoryPressureMonitor` actor** subscribing to
+   `DispatchSource.makeMemoryPressureSource(...)` — files: new
+   `MacMLXCore/Sources/MacMLXCore/Engine/MemoryPressureMonitor.swift`
+   — test: synthetic event via test-only entry fires the delegate.
+2. **`autoEvictOnMemoryPressure: Bool` setting** with back-compat
+   decode — files: `Settings.swift` — test: default `false`; `true`
+   on instantiate creates the monitor; `false` tears it down.
+3. **Wire monitor to `ModelPool.tryEvict(reason: .pressure(level))`**
+   — files: `ModelPool.swift` — test: `.critical` event evicts
+   non-pinned non-generating models LRU-first; `.warning` evicts
+   non-pinned only; pinned never evicted by any pressure path.
+4. **Mid-stream eviction deferral policy** — files: same — test:
+   stream active → eviction skipped; stream ends + next event still
+   critical → eviction proceeds.
+5. **5-second debounce** for pressure-event bursts — files:
+   `MemoryPressureMonitor.swift` — test: fire 10 `.warning` events
+   in 1s → at most 1 eviction call.
+6. **Observability**: `LogManager.warn` entry per eviction
+   including the level — files: same — test: log contains
+   "Auto-evicted X under memory pressure (.critical)".
+
+### PR boundaries
+
+One PR for sub-tasks 1–6. Synthetic pressure must **never** rely on
+real OS-pressure signal — delegate-direct-call pattern only.
+
+### Risks (decomp lens)
+
+`dispatch_source_create` lifecycle — retain the source for the life
+of the monitor; release kills the subscription silently. Mirror
+Apple sample code verbatim.

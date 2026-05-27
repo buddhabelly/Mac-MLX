@@ -246,3 +246,58 @@ synthesised-UUID heuristic — viable in principle, but every choice
 (hash the messages content? include role? truncate trailing
 whitespace?) affects hit rate. May want a separate spike to validate
 the design against a recorded session of Open WebUI traffic.
+
+---
+
+## Decomposition
+
+**GH issue:** [#11](https://github.com/buddhabelly/Mac-MLX/issues/11)
+**Prereqs:** #10 (uses the byte-budget mechanism + `PromptCacheStore`
+extension surface)
+**Cross-ticket coordination:** with #10 — see #10 for sequencing.
+
+### Atomic sub-tasks
+
+1. **`conversationID: UUID?` field** on `GenerateRequest` with
+   back-compat `decodeIfPresent` decode — files:
+   `MacMLXCore/Sources/MacMLXCore/Engine/GenerateRequest.swift`
+   — test: nil round-trip; present round-trip; pre-v0.5 blob decodes
+   with `conversationID = nil`.
+2. **`ConversationCacheKey` + store extension** (`get` / `put` /
+   `invalidate`) — files:
+   `MacMLXCore/Sources/MacMLXCore/Engine/PromptCacheStore.swift`
+   — test: insert by UUID + retrieve returns matching snapshot;
+   single-slot per UUID (last writer wins).
+3. **Engine wire-up: divergence check + suffix prefill** in
+   `MLXSwiftEngine.runLLMGeneration` — files: `MLXSwiftEngine.swift`
+   — test: 5-turn conversation, edit message 1 → log contains
+   "MISMATCH at token K — invalidating" + falls through to fresh
+   prefill; turn 6 re-establishes cache; turn 7 hits.
+4. **Caller wire-up (GUI)**: `ChatViewModel` passes
+   `activeConversation.id` through — files:
+   `macMLX/macMLX/ViewModels/ChatViewModel.swift` — test: smoke
+   test confirms UUID makes it to engine.
+5. **HTTP-side synthesised UUID** for OpenAI calls (deterministic
+   hash of message-thread prefix) — files: `HummingbirdServer.swift`
+   — test: two consecutive calls with same prefix → same UUID
+   → cache hit on second call.
+6. **`clearAll` extension** for conversation-keyed dict — files:
+   `PromptCacheStore.swift` — test: full purge.
+7. **`ConversationStore.delete` hook** to invalidate cache —
+   files: `ConversationStore.swift` — test: deleting a chat fires
+   `PromptCacheStore.invalidate` for that UUID. (May ship as a
+   follow-up if scope grows — flag explicitly in PR.)
+
+### PR boundaries
+
+One PR for sub-tasks 1–6. Sub-task 7 (delete-hook) can split out
+if scope grows.
+
+### Risks (decomp lens)
+
+Conversation cache growing unbounded with abandoned chats — needs
+TTL or LRU. Lean on #8/#9 mechanisms; do NOT reinvent here.
+Double-save under concurrent requests on the same UUID — actor
+isolation in store serialises puts but the last-writer-wins result
+may be stale. Document: callers should ensure one in-flight
+generation per conversation.

@@ -140,3 +140,46 @@ Out (separate ticket if pursued):
 Small. ~150 LOC plus tests. Biggest unknown: the actor-hosted periodic
 `Task` cancellation dance — solved patterns exist but easy to get
 wrong on the first try.
+
+---
+
+## Decomposition
+
+**GH issue:** [#8](https://github.com/buddhabelly/Mac-MLX/issues/8)
+**Prereqs:** none (independent)
+**Cross-ticket coordination:** with #9 (auto-unload JIT). Both
+touch `ModelPool` eviction. Recommended sequence: **#8 first**
+(simpler — timer-based path). #9 adds the pressure-driven path on
+top of a shared `ModelPool.tryEvict(reason:)` helper extracted
+during #8.
+
+### Atomic sub-tasks
+
+1. **`Settings.modelIdleTTLSeconds: Int?` field** with back-compat
+   decode — files: `MacMLXCore/Sources/MacMLXCore/Settings/Settings.swift`
+   — test: nil decode round-trip; existing settings file upgrades silently.
+2. **Inject testable clock** into `ModelPool` — files:
+   `MacMLXCore/Sources/MacMLXCore/Engine/ModelPool.swift` — test:
+   existing tests pass with system-clock injection (no behavior change).
+3. **Periodic sweeper task** spawned when `modelIdleTTLSeconds != nil`
+   — files: same — test: mock clock, model unloads after TTL+epsilon;
+   pinned models stay; setting back to nil cancels the sweeper.
+4. **In-flight generation guard** — files: same — test: model with
+   active `generate(_:)` is NOT evicted mid-stream even if sweeper
+   ticks during it.
+5. **LogManager info entry** on TTL eviction — files: same — test:
+   captured log contains "Model unloaded by idle TTL".
+6. **Extract `ModelPool.tryEvict(reason:)` helper** (sets up #9)
+   — files: same — test: existing `evict(toFit:)` call site
+   refactored to use new helper, byte-identical behavior.
+
+### PR boundaries
+
+One PR for sub-tasks 1–6. Sub-task 6 (helper extraction) is the
+structural payoff for #9 — keep it in this PR so the diff is small.
+
+### Risks (decomp lens)
+
+Sweeper task cancellation on settings change — confirm `Task`
+lifecycle aligns with `Settings` observation; classic
+`[weak ModelPool]` capture trap.
