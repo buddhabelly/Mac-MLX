@@ -170,3 +170,67 @@ speculative on the Python engine — `MLXSwiftEngine`-only.
 - Settings persistence + pairing: **0.5 day**
 - Benchmark fixture + acceptance-rate exposure: **1.5 days**
 - Total: **~5 days**, assuming shared migration is amortised.
+
+---
+
+## Decomposition
+
+**GH issue:** [#16](https://github.com/buddhabelly/Mac-MLX/issues/16)
+**Prereqs:** none
+**Cross-ticket coordination:** with #15. Shared engine-path
+migration (~2 days). If shipping #15 first, #16 inherits the
+migration for free. If parallel, one PR owns the migration commit
++ shared helper.
+
+### Atomic sub-tasks
+
+1. **`draftModelID: String?` field** on `Settings` with
+   back-compat decode — files:
+   `MacMLXCore/Sources/MacMLXCore/Settings/Settings.swift`
+   — test: nil round-trip; persisted value loads.
+2. **Tokenizer-compat hash validation** at draft-load time —
+   SHA-256 of sorted tokens-by-id list, both models — files:
+   new `MacMLXCore/Sources/MacMLXCore/Engine/DraftModelLoader.swift`
+   — test: mismatched tokenizers → clear `EngineError` with
+   main/draft names.
+3. **Draft load + unload via `ModelPool`** — files:
+   `MacMLXCore/Sources/MacMLXCore/Engine/ModelPool.swift`
+   — test: load draft → second slot in pool; unload main →
+   unload draft as well (cross-ref #8/#9 lifecycle behaviour).
+4. **Engine-path branch** to
+   `MLXLMCommon.generate(... draftModel: draftCache: numDraftTokens: ...)`
+   when draft loaded — files: `MLXSwiftEngine.swift`
+   — test: with draft loaded → `SpeculativeTokenIterator` path;
+   without → existing single-model path.
+5. **Prompt-cache compatibility check** — confirm saved KV state
+   represents `prompt + accepted_tokens`, not transient rewind
+   state — files: `MLXSwiftEngine.swift` — test: turn N+1 with
+   speculative-on still hits the cache.
+6. **UI picker + "Draft tokens per round" slider 1-8 default 2**
+   with textbox sibling per spec #2 — files:
+   `macMLX/macMLX/Views/Inspector/ParametersInspectorView.swift`
+   — test (manual): picker filtered to tokenizer-compatible
+   models; clear → unloads draft.
+7. **Benchmark fixture** (this is a **merge gate**): same prompt
+   + main + sampling, with/without draft, reports tokens/sec +
+   acceptance rate — files: new
+   `scripts/benchmarks/speculative-decoding.sh` + Swift fixture
+   — test: measurable speedup ≥1.2x on Llama-3.2-1B drafting
+   Llama-3.1-8B on a coding prompt.
+8. **Argmax quality test** — `temperature: 0` with/without
+   draft → identical responses — files: tests — test:
+   token-by-token equality.
+9. **Acceptance-rate telemetry** surfaced in
+   `GenerateCompletionInfo` — files: same — test: 20-token
+   generation reports proposed vs accepted counts.
+
+### PR boundaries
+
+One PR for sub-tasks 1–9. **Benchmark gate (#7) is non-optional**
+— do not merge without measurable speedup.
+
+### Risks (decomp lens)
+
+Memory budget (70B+8B does not fit 64 GB) — picker must show
+per-model footprint and warn on overcommit. TTL interaction —
+unloading main must also unload draft (cross-ref #8/#9).

@@ -187,3 +187,68 @@ shape (follow-up); streaming (n/a).
 - Tests for three families + base64 round-trip: **1 day**
 - Settings + GUI picker (separate from chat picker): **1 day**
 - Total: **~5 days**.
+
+---
+
+## Decomposition
+
+**GH issue:** [#17](https://github.com/buddhabelly/Mac-MLX/issues/17)
+**Prereqs:** none
+**Cross-ticket coordination:** independent of LLM path; coexists
+with chat completions in the same process. Cross-ref #8/#9 for
+TTL/pressure interaction when both engines hold models.
+
+### Atomic sub-tasks
+
+1. **Add `MLXEmbedders` product to `MacMLXCore`'s `Package.swift`**
+   — files: `MacMLXCore/Package.swift` — test: `swift build
+   -Xswiftc -strict-concurrency=complete` clean; binary-size
+   delta noted in PR body.
+2. **`MLXEmbeddingEngine` actor** (does **NOT** conform to
+   `InferenceEngine`) — files: new
+   `MacMLXCore/Sources/MacMLXCore/Engine/MLXEmbeddingEngine.swift`
+   — test: load + encode round-trip on `nomic-embed-text-v1.5`
+   fixture.
+3. **`POST /v1/embeddings` route** with `String` | `[String]`
+   input decoding — files:
+   `MacMLXCore/Sources/MacMLXCore/Server/HummingbirdServer.swift`
+   (or split into new `EmbeddingsHandler.swift`) — test:
+   single string → 768-dim float array.
+4. **Array input + stable indices** — files: same — test:
+   3-input request returns `data[0..2]` in submission order.
+5. **`encoding_format: "base64"`** → base64 little-endian
+   float32 bytes — files: same — test: base64 decode round-trips
+   to identical float values.
+6. **`dimensions` truncation** for matryoshka models (nomic-v1.5,
+   bge-m3); 400 for others — files: same + per-model capability
+   table — test: nomic truncation works; bge-small rejects with
+   400.
+7. **Cold-swap on `model`** mirroring chat handler's
+   `ensureModelLoaded` — files:
+   `MacMLXCore/Sources/MacMLXCore/Engine/MLXEmbeddingEngine.swift`
+   — test: model A → model B sequence unloads A between.
+8. **Co-existence with chat completions** — files: integration
+   tests — test: embeddings → chat → embeddings sequence
+   succeeds without either engine corrupting the other.
+9. **Three-family round-trip**: bge-small, all-MiniLM-L6-v2,
+   nomic-embed-text-v1.5 — files: integration tests — test:
+   each produces dimensionally-correct embeddings.
+10. **Separate `/v1/models` resolution path** for embedders to
+    avoid name collision with chat models (or expose
+    `/v1/embedding_models`) — files: `HummingbirdServer.swift`
+    — test: same name in both registries resolves to the right
+    engine based on endpoint.
+
+### PR boundaries
+
+One PR for sub-tasks 1–10. Sub-task 1 (SPM dep) is the riskiest
+in CI — verify pin and binary-size delta in the PR description.
+
+### Risks (decomp lens)
+
+Pooling strategy per model (CLS / mean / last-token) — registry
+encodes this per-config; reject at load with clear error if
+metadata absent on user-supplied embedder dirs. Tokenizer prefix
+conventions (`"search_query:" / "search_document:"`) — document
+the limitation in the model card; off-spec `task_type` extension
+deferred to follow-up.

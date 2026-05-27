@@ -162,3 +162,69 @@ non-MCP tool backends.
   client pool lands (separate ticket).
 - Cross-ref work on #30 (reasoning separation): **0.5 day** to
   share the streaming helper once both ship.
+
+---
+
+## Decomposition
+
+**GH issue:** [#15](https://github.com/buddhabelly/Mac-MLX/issues/15)
+**Prereqs:** Phase A — none.
+**Phase B prereq does not yet exist as a GH issue:** an MCP client
+pool ticket (`FEATURE: MCP client connection pool`) must be filed
+and shipped before Phase B is sized. **Action item:** file the MCP
+pool ticket before Phase B leaves the queue.
+**Cross-ticket coordination:** Phase A is independent. Phase B
+blocked on the missing MCP-pool ticket. Cross-refs `#16
+speculative-decoding.md` for the shared engine-path migration
+(both move off the single-model `generateTokens(...)` path) —
+~2 days of work amortised across the two tickets.
+
+### Atomic sub-tasks (Phase A — parse + surface, no MCP)
+
+1. **Decode `tools` and `tool_choice`** on
+   `/v1/chat/completions` request — files:
+   `MacMLXCore/Sources/MacMLXCore/Server/HummingbirdServer.swift`
+   — test: full tools spec → engine-side `[ToolSpec]`.
+2. **Engine-path migration** to tool-aware
+   `MLXLMCommon.generate(... tools: ...)` overload — files:
+   `MacMLXCore/Sources/MacMLXCore/Engine/MLXSwiftEngine.swift`
+   — test: stream emits `.toolCall(...)` events on fixture
+   prompt. **Coordinate with #16** — same engine-path migration.
+3. **Route `ToolCallProcessor.processChunk(_:)` output** —
+   elided content → `choices[].message.content`; structured
+   tool-calls → `choices[].message.tool_calls` — files: handler
+   — test: `<tool_call>` envelope NEVER appears in `content`.
+4. **Per-model format inference + override** —
+   `ToolCallFormat.infer(...)` reads `config.json`; allow
+   per-model override (cross-ref `per-model-defaults-override.md`)
+   — files: handler + config plumbing — test: stripped
+   `model_type` → falls back to user-configured override.
+5. **Round-trip integration tests for three formats**: `.json`
+   (Qwen3), `.llama3`, `.mistral` — files: new
+   `MacMLXCoreTests/Server/ToolCallingFormatTests.swift`
+   — test: each format emits structurally correct `tool_calls`.
+6. **Legacy-request byte-identity** test — files: existing
+   handler tests — test: no-tools request → byte-identical
+   stream vs main.
+
+### Atomic sub-tasks (Phase B — gated on missing MCP pool ticket)
+
+7. **(GATED) MCP client pool integration** — files: TBD;
+   depends on MCP-pool ticket landing first.
+8. **(GATED) Feedback loop**: emitter → MCP execute → re-prompt
+   with `role: "tool"` result — files: handler — test: 2-round
+   exchange against `@modelcontextprotocol/server-everything`.
+9. **(GATED) Stop conditions**: max 5 rounds default, plain-text
+   emission, or any tool error → surface as `tool` message with
+   `is_error: true` — files: handler — test: each stop path.
+
+### PR boundaries
+
+Phase A is **one PR** (sub-tasks 1–6). Phase B is a **separate PR**
+after the MCP-pool ticket ships.
+
+### Risks (decomp lens)
+
+Engine-path migration shares risk with #16 — if both planned in
+parallel, one team owns the migration commit. Format misdetection
+on repacked-quant `model_type` → handled by sub-task 4's override.
