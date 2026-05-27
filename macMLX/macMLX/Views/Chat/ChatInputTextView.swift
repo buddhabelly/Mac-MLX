@@ -198,6 +198,15 @@ final class PlaceholderTextView: NSTextView {
     var onSubmit: (() -> Void)?
 
     override func keyDown(with event: NSEvent) {
+        // IME composition guard: while the user is mid-composition
+        // (kanji / hangul / pinyin), Return commits the candidate.
+        // Don't intercept it as submit — defer to NSTextView's
+        // native IME handling.
+        if hasMarkedText() {
+            super.keyDown(with: event)
+            return
+        }
+
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let ignoredForSubmit: NSEvent.ModifierFlags = [.capsLock, .numericPad, .function]
 
