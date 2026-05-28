@@ -8,7 +8,7 @@ let package = Package(
         .library(name: "MacMLXCore", targets: ["MacMLXCore"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", from: "3.31.3"),
+        .package(path: "../../mlx-swift-lm"),
         .package(url: "https://github.com/hummingbird-project/hummingbird.git", from: "2.22.0"),
         .package(url: "https://github.com/kean/Pulse.git", from: "5.0.0"),
         // Use 1.3.x series: avoids 0.1.24's pin on swift-argument-parser 1.4.x
